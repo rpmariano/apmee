@@ -41,18 +41,23 @@ CHANGED_FILES=""
 BASE_SHA=""
 LOCAL_SHA=""
 REMOTE_REF=""
+REF_COUNT=0
+PUSHES_MAIN=0
 while read -r local_ref local_sha remote_ref remote_sha; do
     # Apagar uma branch remota: nada a verificar
     [ "$local_sha" = "$ZERO_SHA" ] && continue
+    REF_COUNT=$((REF_COUNT + 1))
     LOCAL_SHA="$local_sha"
     REMOTE_REF="$remote_ref"
+    [ "$remote_ref" = "refs/heads/main" ] && PUSHES_MAIN=1
     if [ "$remote_sha" = "$ZERO_SHA" ]; then
         BASE_SHA=$(git merge-base "$local_sha" origin/main 2>/dev/null || echo "")
     else
         BASE_SHA="$remote_sha"
     fi
     if [ -n "$BASE_SHA" ]; then
-        CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$LOCAL_SHA" 2>/dev/null || echo "")
+        # Acumular os ficheiros de todos os refs enviados neste push
+        CHANGED_FILES=$(printf '%s\n%s\n' "$CHANGED_FILES" "$(git diff --name-only "$BASE_SHA" "$local_sha" 2>/dev/null)" | grep . | sort -u)
     fi
 done
 
@@ -92,7 +97,7 @@ VITEST_WORKERS="--maxWorkers=2"
 MAX_RELATED_FILES=40
 CHANGED_COUNT=$(printf '%s\n' "$CHANGED_FILES" | grep -c . || true)
 
-if [ "$REMOTE_REF" != "refs/heads/main" ] && [ -n "$CHANGED_FILES" ] && [ "$CHANGED_COUNT" -le "$MAX_RELATED_FILES" ]; then
+if [ "$PUSHES_MAIN" -eq 0 ] && [ "$REF_COUNT" -eq 1 ] && [ -n "$CHANGED_FILES" ] && [ "$CHANGED_COUNT" -le "$MAX_RELATED_FILES" ]; then
     echo "${YELLOW}   (só testes relacionados com os $CHANGED_COUNT ficheiros alterados)${NC}"
     # shellcheck disable=SC2086
     npx vitest related --run --passWithNoTests $VITEST_WORKERS $(printf '%s\n' "$CHANGED_FILES" | tr '\n' ' ')
@@ -147,7 +152,7 @@ if [ -n "$BACKEND_CHANGES" ]; then
 else
     echo "${GREEN}   ⏭️  Sem alterações ao backend${NC}"
 fi
-if [ "$REMOTE_REF" = "refs/heads/main" ]; then
+if [ "$PUSHES_MAIN" -eq 1 ]; then
     echo "${YELLOW}${BOLD}   ⚠️  Push para main = DEPLOY EM PRODUÇÃO (GitHub Pages)${NC}"
 fi
 echo ""
@@ -188,9 +193,11 @@ ${DIFF_TEXT}"
             printf '%s\n' "$AI_OUTPUT" | grep -v "^VEREDITO:"
             echo ""
             echo "${BOLD}   $AI_LINE${NC}"
-            if printf '%s' "$AI_LINE" | grep -q "🔴"; then
+            # Só 🟢 conta como aprovado; qualquer outro veredito (🟡, emoji
+            # inesperado, sem emoji) fica pelo menos como aviso.
+            if printf '%s' "$AI_LINE" | grep -qE "🔴|BLOQUEADO"; then
                 add_error "Revisão por IA: $AI_LINE"
-            elif printf '%s' "$AI_LINE" | grep -q "🟡"; then
+            elif ! printf '%s' "$AI_LINE" | grep -q "🟢"; then
                 add_warning "Revisão por IA: $AI_LINE"
             fi
         fi

@@ -5,7 +5,7 @@
       "args": [
         "-NoProfile",
         "-Command",
-        "$env:SUPABASE_ACCESS_TOKEN = [Environment]::GetEnvironmentVariable('SUPABASE_APMEE_TOKEN', 'User'); npx -y @supabase/mcp-server-supabase@latest --project-ref=vdccnlkwzwtdedvreauy"
+        "$env:SUPABASE_ACCESS_TOKEN = [Environment]::GetEnvironmentVariable('SUPABASE_APMEE_TOKEN', 'User'); npx -y @supabase/mcp-server-supabase@0.21.0 --project-ref=vdccnlkwzwtdedvreauy"
       ]
     }
   }
