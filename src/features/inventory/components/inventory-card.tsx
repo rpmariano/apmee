@@ -34,11 +34,11 @@ export function InventoryCard({ item, onEdit, onTransaction, captiveInfo, eventR
         isLowStock && "border-orange-200 bg-orange-50/60",
         onEdit && "cursor-pointer active:scale-[0.98]"
       )}
-      onClick={() => onEdit && onEdit(item)}
+      onClick={() => onEdit?.(item)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onEdit && onEdit(item)
+          onEdit?.(item)
         }
       }}
     >

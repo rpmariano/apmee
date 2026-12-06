@@ -61,11 +61,11 @@ export function EventCard({ event, creatorName, onEdit, financeSummary }: EventC
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onEdit && onEdit(event)}
+      onClick={() => onEdit?.(event)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onEdit && onEdit(event)
+          onEdit?.(event)
         }
       }}
       className={cn(

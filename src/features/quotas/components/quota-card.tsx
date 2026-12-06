@@ -47,11 +47,11 @@ export function QuotaCard({ quota, onEdit }: QuotaCardProps) {
         "flex flex-col gap-2 rounded-[var(--radius-card)] border border-warm-200 bg-surface p-4 shadow-sm transition-all hover:border-warm-300 outline-none focus-visible:ring-2 focus-visible:ring-primary-400",
         onEdit && "cursor-pointer active:scale-[0.98] hover:shadow-md"
       )}
-      onClick={() => onEdit && onEdit(quota)}
+      onClick={() => onEdit?.(quota)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onEdit && onEdit(quota)
+          onEdit?.(quota)
         }
       }}
     >

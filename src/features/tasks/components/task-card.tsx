@@ -61,11 +61,11 @@ export function TaskCard({ task, assigneeName, onEdit, onToggleStatus }: TaskCar
         isDone && "opacity-75 bg-warm-50/70",
         onEdit && "cursor-pointer active:scale-[0.99]"
       )}
-      onClick={() => onEdit && onEdit(task)}
+      onClick={() => onEdit?.(task)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onEdit && onEdit(task)
+          onEdit?.(task)
         }
       }}
     >

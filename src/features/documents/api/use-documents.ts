@@ -180,7 +180,7 @@ export function useCreateDocument() {
         }
 
         return data as AppDocument
-      } catch (err: any) {
+      } catch {
         // Fallback local save
         const localDoc: AppDocument = {
           id: crypto.randomUUID(),

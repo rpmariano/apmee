@@ -57,11 +57,11 @@ export function ContactCard({ contact, onEdit }: ContactCardProps) {
         !isActive && "opacity-80 bg-warm-50/60 border-dashed",
         onEdit && "cursor-pointer active:scale-[0.98]"
       )}
-      onClick={() => onEdit && onEdit(contact)}
+      onClick={() => onEdit?.(contact)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
-          onEdit && onEdit(contact)
+          onEdit?.(contact)
         }
       }}
     >

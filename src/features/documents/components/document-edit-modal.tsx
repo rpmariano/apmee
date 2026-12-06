@@ -28,7 +28,12 @@ interface DocumentEditModalProps {
   folders: string[]
 }
 
-export function DocumentEditModal({
+export function DocumentEditModal({ isOpen, document, ...rest }: DocumentEditModalProps) {
+  if (!isOpen || !document) return null
+  return <DocumentEditModalInner key={document.id} isOpen={isOpen} document={document} {...rest} />
+}
+
+function DocumentEditModalInner({
   isOpen,
   document,
   onClose,
@@ -36,9 +41,7 @@ export function DocumentEditModal({
   onDelete,
   canDelete = true,
   folders,
-}: DocumentEditModalProps) {
-  if (!isOpen || !document) return null
-
+}: DocumentEditModalProps & { document: AppDocument }) {
   const [title, setTitle] = useState(document.title)
   const [category, setCategory] = useState(
     isRootFolder(document.category) ? ROOT_CATEGORY : document.category

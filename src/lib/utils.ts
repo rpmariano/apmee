@@ -31,7 +31,7 @@ export function getInitials(name?: string | null): string {
  */
 export function isPortugueseMobile(phone?: string | null): boolean {
   if (!phone) return false
-  const cleaned = phone.replace(/[\s\-\(\)\.]/g, '')
+  const cleaned = phone.replace(/[\s\-().]/g, '')
   let digits = cleaned
   if (digits.startsWith('+351')) {
     digits = digits.slice(4)

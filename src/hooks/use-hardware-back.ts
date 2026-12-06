@@ -14,7 +14,7 @@ export function useHardwareBack(isOpen: boolean, onBack: () => void) {
   const onBackRef = useRef(onBack)
   const isBackPoppedRef = useRef(false)
   const isTrappedRef = useRef(false)
-  const trapIdRef = useRef(`trap_${Date.now()}_${Math.random().toString(36).slice(2)}`)
+  const trapIdRef = useRef<string | null>(null)
 
   // Keep ref up to date
   useEffect(() => {

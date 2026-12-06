@@ -265,7 +265,7 @@ export default function QuotasPage() {
             err?.message?.includes('movement_id') ||
             err?.message?.includes('account')
           ) {
-            const { movement_id, account, ...fallbackPayload } = quotaPayload
+            const { movement_id: _movement_id, account: _account, ...fallbackPayload } = quotaPayload
             await updateMutation.mutateAsync({ id: targetId, ...fallbackPayload } as any)
           } else {
             throw err
@@ -282,7 +282,7 @@ export default function QuotasPage() {
             err?.message?.includes('movement_id') ||
             err?.message?.includes('account')
           ) {
-            const { movement_id, account, ...fallbackPayload } = quotaPayload
+            const { movement_id: _movement_id, account: _account, ...fallbackPayload } = quotaPayload
             await createMutation.mutateAsync(fallbackPayload as any)
           } else {
             throw err

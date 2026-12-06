@@ -88,7 +88,7 @@ export default function ContactsPage() {
           await updateMutation.mutateAsync({ id: editingContact.id, ...data })
         } catch (err: any) {
           if (err?.code === '42703' || err?.message?.includes('column') || err?.message?.includes('is_active')) {
-            const { is_active, ...fallbackData } = data
+            const { is_active: _is_active, ...fallbackData } = data
             await updateMutation.mutateAsync({ id: editingContact.id, ...fallbackData })
           } else {
             throw err
@@ -100,7 +100,7 @@ export default function ContactsPage() {
           await createMutation.mutateAsync(data as any)
         } catch (err: any) {
           if (err?.code === '42703' || err?.message?.includes('column') || err?.message?.includes('is_active')) {
-            const { is_active, ...fallbackData } = data
+            const { is_active: _is_active, ...fallbackData } = data
             await createMutation.mutateAsync(fallbackData as any)
           } else {
             throw err
