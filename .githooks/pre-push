@@ -184,8 +184,8 @@ ${DIFF_TEXT}"
 
         AI_OUTPUT=$(printf '%s' "$AI_PROMPT" | timeout 90 claude -p --allowedTools "Read,Grep,Glob" 2>&1) && AI_EXIT=0 || AI_EXIT=$?
 
-        # Tolera markdown à volta (ex.: **VEREDITO:**) e espaços no início.
-        AI_LINE=$(printf '%s\n' "$AI_OUTPUT" | tr -d '\r*' | grep -E "^[[:space:]]*VEREDITO:" | tail -1)
+        # Tolera markdown à volta (**, `, #), espaços no início e minúsculas.
+        AI_LINE=$(printf '%s\n' "$AI_OUTPUT" | tr -d '\r*`#' | grep -iE "^[[:space:]]*VEREDITO:" | tail -1)
         if [ "$AI_EXIT" -ne 0 ] || [ -z "$AI_LINE" ]; then
             echo "${YELLOW}   ⚠️  Revisão por IA não concluiu (infraestrutura): não bloqueia${NC}"
             printf '%s\n' "$AI_OUTPUT" | head -3 | sed 's/^/   /'
@@ -197,9 +197,9 @@ ${DIFF_TEXT}"
             # Palavras ASCII, não emojis: quando o git corre o hook, o grep de
             # emojis falha (locale) e um 🟡 passava como 🟢. Só VERDE aprova;
             # qualquer outra coisa fica pelo menos como aviso.
-            if printf '%s' "$AI_LINE" | grep -qE "VEREDITO:[[:space:]]*VERMELHO"; then
+            if printf '%s' "$AI_LINE" | grep -qiE "VEREDITO:[^[:alnum:]]*VERMELHO"; then
                 add_error "Revisão por IA: $AI_LINE"
-            elif ! printf '%s' "$AI_LINE" | grep -qE "VEREDITO:[[:space:]]*VERDE"; then
+            elif ! printf '%s' "$AI_LINE" | grep -qiE "VEREDITO:[^[:alnum:]]*VERDE"; then
                 add_warning "Revisão por IA: $AI_LINE"
             fi
         fi
