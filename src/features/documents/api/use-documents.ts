@@ -129,70 +129,96 @@ export async function uploadDocumentFile(file: File): Promise<{
   }
 }
 
+/**
+ * True only when the `documents` table does not exist in Supabase yet.
+ * That is the one case where saving to localStorage is legitimate; any other
+ * error (RLS, validation, network) must reach the user instead of being hidden.
+ */
+export function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false
+  return (
+    error.code === '42P01' ||
+    !!error.message?.includes('relation "documents" does not exist') ||
+    !!error.message?.includes('schema cache')
+  )
+}
+
+export type CreateDocumentPayload = {
+  title: string
+  file_name: string
+  file_url: string
+  file_size?: number
+  file_type?: string
+  category: string
+  status: DocumentStatus
+  notes?: string | null
+}
+
+export async function createDocument(payload: CreateDocumentPayload): Promise<AppDocument> {
+  const { data: { session } } = await supabase.auth.getSession()
+  const user = session?.user
+
+  const docData = {
+    ...payload,
+    uploaded_by: user?.id || null,
+    uploaded_by_name: user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Utilizador',
+  }
+
+  const { data, error } = await (supabase as any)
+    .from('documents')
+    .insert(docData)
+    .select()
+    .single()
+
+  if (error) {
+    if (!isMissingTableError(error)) throw error
+    const now = new Date().toISOString()
+    const localDoc: AppDocument = {
+      id: crypto.randomUUID(),
+      ...docData,
+      created_at: now,
+      updated_at: now,
+    }
+    saveLocalFallback([localDoc, ...getLocalFallback()])
+    return localDoc
+  }
+
+  return data as AppDocument
+}
+
+export async function updateDocument({
+  id,
+  ...updates
+}: Partial<AppDocument> & { id: string }): Promise<AppDocument> {
+  // Documents that only exist locally (created while the table was missing) are updated locally.
+  const local = getLocalFallback()
+  if (local.some((d) => d.id === id)) {
+    const updated = local.map((d) =>
+      d.id === id ? { ...d, ...updates, updated_at: new Date().toISOString() } : d
+    )
+    saveLocalFallback(updated)
+    return updated.find((d) => d.id === id)!
+  }
+
+  const { data, error } = await (supabase as any)
+    .from('documents')
+    .update({
+      ...updates,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id)
+    .select()
+    .single()
+
+  if (error) throw error
+  return data as AppDocument
+}
+
 export function useCreateDocument() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (payload: {
-      title: string
-      file_name: string
-      file_url: string
-      file_size?: number
-      file_type?: string
-      category: string
-      status: DocumentStatus
-      notes?: string | null
-    }) => {
-      const { data: { session } } = await supabase.auth.getSession()
-      const user = session?.user
-
-      const docData = {
-        ...payload,
-        uploaded_by: user?.id || null,
-        uploaded_by_name: user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Utilizador',
-      }
-
-      try {
-        const { data, error } = await (supabase as any)
-          .from('documents')
-          .insert(docData)
-          .select()
-          .single()
-
-        if (error) {
-          if (
-            error.code === '42P01' ||
-            error.message?.includes('relation "documents" does not exist') ||
-            error.message?.includes('schema cache')
-          ) {
-            // Save to local fallback
-            const localDoc: AppDocument = {
-              id: crypto.randomUUID(),
-              ...docData,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-            }
-            const existing = getLocalFallback()
-            saveLocalFallback([localDoc, ...existing])
-            return localDoc
-          }
-          throw error
-        }
-
-        return data as AppDocument
-      } catch {
-        // Fallback local save
-        const localDoc: AppDocument = {
-          id: crypto.randomUUID(),
-          ...docData,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }
-        const existing = getLocalFallback()
-        saveLocalFallback([localDoc, ...existing])
-        return localDoc
-      }
-    },
+    mutationFn: createDocument,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [DOCUMENTS_QUERY_KEY] })
     },
@@ -203,34 +229,7 @@ export function useUpdateDocument() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ id, ...updates }: Partial<AppDocument> & { id: string }) => {
-      try {
-        const { data, error } = await (supabase as any)
-          .from('documents')
-          .update({
-            ...updates,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', id)
-          .select()
-          .single()
-
-        if (error) {
-          // Fallback update local
-          const existing = getLocalFallback()
-          const updated = existing.map((d) => (d.id === id ? { ...d, ...updates } : d))
-          saveLocalFallback(updated)
-          return updated.find((d) => d.id === id)
-        }
-
-        return data as AppDocument
-      } catch {
-        const existing = getLocalFallback()
-        const updated = existing.map((d) => (d.id === id ? { ...d, ...updates } : d))
-        saveLocalFallback(updated)
-        return updated.find((d) => d.id === id)
-      }
-    },
+    mutationFn: updateDocument,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [DOCUMENTS_QUERY_KEY] })
     },
