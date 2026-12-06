@@ -154,6 +154,22 @@ export type CreateDocumentPayload = {
   notes?: string | null
 }
 
+/**
+ * Removes a file previously uploaded to the `documents` or `receipts` bucket.
+ * Data URLs (upload fallback) and foreign URLs are ignored. Best effort: never throws.
+ */
+export async function removeStoredFile(fileUrl?: string | null): Promise<void> {
+  if (!fileUrl) return
+  const match = fileUrl.match(/\/(documents|receipts)\/([^?#]+)/)
+  if (!match) return
+  try {
+    const { error } = await (supabase as any).storage.from(match[1]).remove([decodeURIComponent(match[2])])
+    if (error) console.warn('Não foi possível remover ficheiro do storage:', error)
+  } catch (err) {
+    console.warn('Não foi possível remover ficheiro do storage:', err)
+  }
+}
+
 export async function createDocument(payload: CreateDocumentPayload): Promise<AppDocument> {
   const { data: { session } } = await supabase.auth.getSession()
   const user = session?.user
@@ -171,7 +187,11 @@ export async function createDocument(payload: CreateDocumentPayload): Promise<Ap
     .single()
 
   if (error) {
-    if (!isMissingTableError(error)) throw error
+    if (!isMissingTableError(error)) {
+      // The file was already uploaded; without a row pointing to it, it would be orphaned.
+      await removeStoredFile(payload.file_url)
+      throw error
+    }
     const now = new Date().toISOString()
     const localDoc: AppDocument = {
       id: crypto.randomUUID(),
@@ -246,20 +266,8 @@ export function useDeleteDocument() {
       saveLocalFallback(existing.filter((d) => d.id !== id))
 
       // 2. Try to clean up storage if we have the file url
-      try {
-        const cachedDocs = queryClient.getQueryData<AppDocument[]>([DOCUMENTS_QUERY_KEY])
-        const targetDoc = cachedDocs?.find((d) => d.id === id)
-        if (targetDoc?.file_url) {
-          const match = targetDoc.file_url.match(/\/(documents|receipts)\/([^?#]+)/)
-          if (match) {
-            const bucket = match[1]
-            const path = decodeURIComponent(match[2])
-            await (supabase as any).storage.from(bucket).remove([path])
-          }
-        }
-      } catch (storageErr) {
-        console.warn('Não foi possível remover ficheiro do storage:', storageErr)
-      }
+      const cachedDocs = queryClient.getQueryData<AppDocument[]>([DOCUMENTS_QUERY_KEY])
+      await removeStoredFile(cachedDocs?.find((d) => d.id === id)?.file_url)
 
       // 3. Attempt hard delete in Supabase first
       const { error: hardErr } = await (supabase as any)

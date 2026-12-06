@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Resultado devolvido pelo `.single()` da próxima chamada ao Supabase.
 let nextResult: { data: unknown; error: { code?: string; message?: string } | null }
+// Ficheiros apagados do Storage: [bucket, path]
+const removed: [string, string][] = []
 
 vi.mock('@/lib/supabase', () => {
   const chain = {
@@ -19,17 +21,26 @@ vi.mock('@/lib/supabase', () => {
         }),
       },
       from: () => chain,
+      storage: {
+        from: (bucket: string) => ({
+          remove: async (paths: string[]) => {
+            paths.forEach((p) => removed.push([bucket, p]))
+            return { error: null }
+          },
+        }),
+      },
     },
   }
 })
 
-import { createDocument, isMissingTableError, updateDocument } from './use-documents'
+import { createDocument, isMissingTableError, removeStoredFile, updateDocument } from './use-documents'
 
 const LOCAL_KEY = 'apmee_fallback_documents'
 const store = new Map<string, string>()
 
 beforeEach(() => {
   store.clear()
+  removed.length = 0
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, v),
@@ -40,7 +51,7 @@ beforeEach(() => {
 const payload = {
   title: 'Ata',
   file_name: 'ata.pdf',
-  file_url: 'https://example/ata.pdf',
+  file_url: 'https://x.supabase.co/storage/v1/object/public/documents/123-ab-ata%20final.pdf',
   category: 'Atas',
   status: 'em_uso' as const,
 }
@@ -63,7 +74,31 @@ describe('isMissingTableError', () => {
   })
 })
 
+describe('removeStoredFile', () => {
+  it('apaga do bucket certo e ignora data URLs e URLs externos', async () => {
+    await removeStoredFile('https://x.supabase.co/storage/v1/object/public/receipts/r1.png?t=1')
+    await removeStoredFile('data:application/pdf;base64,AAAA')
+    await removeStoredFile('https://example.com/ficheiro.pdf')
+    await removeStoredFile(null)
+    expect(removed).toEqual([['receipts', 'r1.png']])
+  })
+})
+
 describe('createDocument', () => {
+  it('apaga o ficheiro carregado quando o registo é recusado', async () => {
+    nextResult = { data: null, error: rlsError }
+    await expect(createDocument(payload)).rejects.toMatchObject({ code: '42501' })
+    expect(removed).toEqual([['documents', '123-ab-ata final.pdf']])
+  })
+
+  it('não apaga o ficheiro quando corre bem nem no fallback local', async () => {
+    nextResult = { data: { id: 'd1', ...payload }, error: null }
+    await createDocument(payload)
+    nextResult = { data: null, error: { code: '42P01' } }
+    await createDocument(payload)
+    expect(removed).toEqual([])
+  })
+
   it('propaga um erro de RLS em vez de guardar só no browser', async () => {
     nextResult = { data: null, error: rlsError }
     await expect(createDocument(payload)).rejects.toMatchObject({ code: '42501' })
