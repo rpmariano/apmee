@@ -9,7 +9,7 @@
 #   2. Lint (oxlint, só erros)             — bloqueia
 #   3. Build (tsc -b && vite build)        — bloqueia
 #   4. Aviso de backend (supabase/, *.sql) — só aviso
-#   5. Revisão por IA (claude -p)          — só bloqueia com 🔴 recebido;
+#   5. Revisão por IA (claude -p)          — só bloqueia com VERMELHO recebido;
 #                                            falha de infraestrutura nunca bloqueia
 #
 # Ativar:   git config core.hooksPath .githooks
@@ -176,28 +176,30 @@ else
     if [ -z "$DIFF_TEXT" ]; then
         echo "${GREEN}   ⏭️  Sem diferenças a rever${NC}"
     else
-        AI_PROMPT="Revê este diff antes de ir para produção (repositório APMEE: PWA React 19 + TypeScript + TanStack Query + Supabase). A spec está em SDD.md, PRODUCT.md, DESIGN.md e .agents/skills/apmee-platform/SKILL.md; podes lê-los para contexto. Aponta só problemas reais: bugs, regressões, segurança (RLS, dados expostos), desvio da spec. Termina sempre com uma linha exatamente neste formato: VEREDITO: <emoji> <motivo curto numa frase>
-onde <emoji> é 🟢 (sem problemas), 🟡 (avisos não-bloqueantes) ou 🔴 (bug real ou desvio grave da spec).
+        AI_PROMPT="Revê este diff antes de ir para produção (repositório APMEE: PWA React 19 + TypeScript + TanStack Query + Supabase). A spec está em SDD.md, PRODUCT.md, DESIGN.md e .agents/skills/apmee-platform/SKILL.md; podes lê-los para contexto. Aponta só problemas reais: bugs, regressões, segurança (RLS, dados expostos), desvio da spec. Termina sempre com uma linha exatamente neste formato, sem markdown: VEREDITO: <NIVEL> <motivo curto numa frase>
+onde <NIVEL> é a palavra VERDE (sem problemas), AMARELO (avisos não-bloqueantes) ou VERMELHO (bug real ou desvio grave da spec).
 
 DIFF:
 ${DIFF_TEXT}"
 
         AI_OUTPUT=$(printf '%s' "$AI_PROMPT" | timeout 90 claude -p --allowedTools "Read,Grep,Glob" 2>&1) && AI_EXIT=0 || AI_EXIT=$?
 
-        AI_LINE=$(printf '%s\n' "$AI_OUTPUT" | grep "^VEREDITO:" | tail -1)
+        # Tolera markdown à volta (ex.: **VEREDITO:**) e espaços no início.
+        AI_LINE=$(printf '%s\n' "$AI_OUTPUT" | tr -d '\r*' | grep -E "^[[:space:]]*VEREDITO:" | tail -1)
         if [ "$AI_EXIT" -ne 0 ] || [ -z "$AI_LINE" ]; then
             echo "${YELLOW}   ⚠️  Revisão por IA não concluiu (infraestrutura): não bloqueia${NC}"
             printf '%s\n' "$AI_OUTPUT" | head -3 | sed 's/^/   /'
             add_warning "Revisão por IA não concluiu"
         else
-            printf '%s\n' "$AI_OUTPUT" | grep -v "^VEREDITO:"
+            printf '%s\n' "$AI_OUTPUT" | tr -d '\r' | grep -vE "^[[:space:]*]*VEREDITO:"
             echo ""
             echo "${BOLD}   $AI_LINE${NC}"
-            # Só 🟢 conta como aprovado; qualquer outro veredito (🟡, emoji
-            # inesperado, sem emoji) fica pelo menos como aviso.
-            if printf '%s' "$AI_LINE" | grep -qE "🔴|BLOQUEADO"; then
+            # Palavras ASCII, não emojis: quando o git corre o hook, o grep de
+            # emojis falha (locale) e um 🟡 passava como 🟢. Só VERDE aprova;
+            # qualquer outra coisa fica pelo menos como aviso.
+            if printf '%s' "$AI_LINE" | grep -qE "VEREDITO:[[:space:]]*VERMELHO"; then
                 add_error "Revisão por IA: $AI_LINE"
-            elif ! printf '%s' "$AI_LINE" | grep -q "🟢"; then
+            elif ! printf '%s' "$AI_LINE" | grep -qE "VEREDITO:[[:space:]]*VERDE"; then
                 add_warning "Revisão por IA: $AI_LINE"
             fi
         fi
