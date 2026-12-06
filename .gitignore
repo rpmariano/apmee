@@ -35,3 +35,6 @@ dev-dist/
 
 # Local folders
 roadlog-moto/
+
+# Claude local settings
+.claude/settings.local.json

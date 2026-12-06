@@ -1,0 +1,218 @@
+#!/bin/sh
+# =============================================================================
+# APMEE — Pre-Push Quality Gate
+# =============================================================================
+# Corre antes de cada `git push`. Se uma verificação bloqueante falhar, o push
+# é cancelado.
+#
+#   1. Testes (Vitest)                     — bloqueia
+#   2. Lint (oxlint, só erros)             — bloqueia
+#   3. Build (tsc -b && vite build)        — bloqueia
+#   4. Aviso de backend (supabase/, *.sql) — só aviso
+#   5. Revisão por IA (claude -p)          — só bloqueia com 🔴 recebido;
+#                                            falha de infraestrutura nunca bloqueia
+#
+# Ativar:   git config core.hooksPath .githooks
+# Emergência (só o utilizador decide): git push --no-verify
+# =============================================================================
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+echo ""
+echo "${CYAN}══════════════════════════════════════════════════════════${NC}"
+echo "${CYAN}  ${BOLD}🎯 APMEE — Pre-Push Quality Gate${NC}"
+echo "${CYAN}══════════════════════════════════════════════════════════${NC}"
+echo ""
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT" || exit 1
+
+# Ler os refs a enviar (stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>)
+CHANGED_FILES=""
+BASE_SHA=""
+LOCAL_SHA=""
+REMOTE_REF=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # Apagar uma branch remota: nada a verificar
+    [ "$local_sha" = "$ZERO_SHA" ] && continue
+    LOCAL_SHA="$local_sha"
+    REMOTE_REF="$remote_ref"
+    if [ "$remote_sha" = "$ZERO_SHA" ]; then
+        BASE_SHA=$(git merge-base "$local_sha" origin/main 2>/dev/null || echo "")
+    else
+        BASE_SHA="$remote_sha"
+    fi
+    if [ -n "$BASE_SHA" ]; then
+        CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$LOCAL_SHA" 2>/dev/null || echo "")
+    fi
+done
+
+if [ -z "$LOCAL_SHA" ]; then
+    echo "${GREEN}  Nada a verificar (só remoção de refs).${NC}"
+    exit 0
+fi
+
+VERDICT="APROVADO"
+WARNINGS=""
+ERRORS=""
+
+add_warning() {
+    WARNINGS="${WARNINGS}\n  - $1"
+    [ "$VERDICT" = "APROVADO" ] && VERDICT="APROVADO COM AVISOS"
+}
+add_error() {
+    ERRORS="${ERRORS}\n  - $1"
+    VERDICT="BLOQUEADO"
+}
+
+# O hook verifica a working tree; avisar se não for o mesmo commit que vai ser enviado.
+if [ "$(git rev-parse HEAD)" != "$LOCAL_SHA" ]; then
+    add_warning "O commit enviado ($LOCAL_SHA) não é o HEAD: os testes correram sobre o HEAD"
+fi
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    add_warning "Há alterações por commitar: os testes correram sobre a working tree, não só sobre o commit"
+fi
+
+# ─────────────────────────────────────────────────────────────
+# 1. Testes
+# ─────────────────────────────────────────────────────────────
+echo "${BLUE}🧪 [1/5] Testes (Vitest)...${NC}"
+VITEST_WORKERS="--maxWorkers=2"
+# Acima disto a lista de ficheiros não cabe na linha de comandos do Windows;
+# um diff desse tamanho merece a suite inteira.
+MAX_RELATED_FILES=40
+CHANGED_COUNT=$(printf '%s\n' "$CHANGED_FILES" | grep -c . || true)
+
+if [ "$REMOTE_REF" != "refs/heads/main" ] && [ -n "$CHANGED_FILES" ] && [ "$CHANGED_COUNT" -le "$MAX_RELATED_FILES" ]; then
+    echo "${YELLOW}   (só testes relacionados com os $CHANGED_COUNT ficheiros alterados)${NC}"
+    # shellcheck disable=SC2086
+    npx vitest related --run --passWithNoTests $VITEST_WORKERS $(printf '%s\n' "$CHANGED_FILES" | tr '\n' ' ')
+else
+    npx vitest run $VITEST_WORKERS
+fi
+if [ $? -eq 0 ]; then
+    echo "${GREEN}   ✅ Testes passaram${NC}"
+else
+    echo "${RED}   ❌ Testes falharam${NC}"
+    add_error "Testes Vitest falharam"
+fi
+echo ""
+
+# ─────────────────────────────────────────────────────────────
+# 2. Lint
+# ─────────────────────────────────────────────────────────────
+echo "${BLUE}🔎 [2/5] Lint (oxlint)...${NC}"
+if npx oxlint --quiet; then
+    echo "${GREEN}   ✅ Sem erros de lint${NC}"
+else
+    echo "${RED}   ❌ Erros de lint${NC}"
+    add_error "oxlint encontrou erros"
+fi
+echo ""
+
+# ─────────────────────────────────────────────────────────────
+# 3. Build
+# ─────────────────────────────────────────────────────────────
+echo "${BLUE}📦 [3/5] Build (tsc + vite)...${NC}"
+if npm run build >/tmp/apmee-build.log 2>&1; then
+    echo "${GREEN}   ✅ Build bem-sucedido${NC}"
+    rm -rf dist/
+else
+    tail -30 /tmp/apmee-build.log
+    echo "${RED}   ❌ Build falhou${NC}"
+    add_error "Build falhou (tsc -b && vite build)"
+fi
+echo ""
+
+# ─────────────────────────────────────────────────────────────
+# 4. Backend
+# ─────────────────────────────────────────────────────────────
+echo "${BLUE}🔐 [4/5] Alterações ao backend...${NC}"
+BACKEND_CHANGES=$(printf '%s\n' "$CHANGED_FILES" | grep -E '(^supabase/|\.sql$|src/lib/supabase)' || true)
+if [ -n "$BACKEND_CHANGES" ]; then
+    echo "${YELLOW}   ⚠️  Alterações ao Supabase:${NC}"
+    printf '%s\n' "$BACKEND_CHANGES" | sed 's/^/      → /'
+    echo "${YELLOW}   Não há BD de desenvolvimento: migrations e funções afetam PRODUÇÃO.${NC}"
+    echo "${YELLOW}   Confirma que as migrations foram aplicadas antes do frontend que as usa.${NC}"
+    add_warning "Alterações Supabase (rever RLS, migrations e ordem de deploy)"
+else
+    echo "${GREEN}   ⏭️  Sem alterações ao backend${NC}"
+fi
+if [ "$REMOTE_REF" = "refs/heads/main" ]; then
+    echo "${YELLOW}${BOLD}   ⚠️  Push para main = DEPLOY EM PRODUÇÃO (GitHub Pages)${NC}"
+fi
+echo ""
+
+# ─────────────────────────────────────────────────────────────
+# 5. Revisão por IA
+# ─────────────────────────────────────────────────────────────
+# Só corre se testes, lint e build passaram. O diff vai por stdin (no Windows
+# um argumento grande rebenta a linha de comandos). Sem `claude`, sem rede,
+# timeout ou login expirado: aviso, nunca bloqueio.
+echo "${BLUE}🤖 [5/5] Revisão por IA...${NC}"
+if [ "$VERDICT" = "BLOQUEADO" ]; then
+    echo "${YELLOW}   ⏭️  Saltada: já há verificações a falhar${NC}"
+elif ! command -v claude >/dev/null 2>&1; then
+    echo "${YELLOW}   ⏭️  Saltada: comando 'claude' não encontrado${NC}"
+    add_warning "Revisão por IA não correu ('claude' não encontrado)"
+elif [ -z "$BASE_SHA" ]; then
+    echo "${YELLOW}   ⏭️  Saltada: sem base para calcular o diff${NC}"
+else
+    DIFF_TEXT=$(git diff "$BASE_SHA" "$LOCAL_SHA" -- . ':(exclude)package-lock.json' 2>/dev/null | head -c 40000)
+    if [ -z "$DIFF_TEXT" ]; then
+        echo "${GREEN}   ⏭️  Sem diferenças a rever${NC}"
+    else
+        AI_PROMPT="Revê este diff antes de ir para produção (repositório APMEE: PWA React 19 + TypeScript + TanStack Query + Supabase). A spec está em SDD.md, PRODUCT.md, DESIGN.md e .agents/skills/apmee-platform/SKILL.md; podes lê-los para contexto. Aponta só problemas reais: bugs, regressões, segurança (RLS, dados expostos), desvio da spec. Termina sempre com uma linha exatamente neste formato: VEREDITO: <emoji> <motivo curto numa frase>
+onde <emoji> é 🟢 (sem problemas), 🟡 (avisos não-bloqueantes) ou 🔴 (bug real ou desvio grave da spec).
+
+DIFF:
+${DIFF_TEXT}"
+
+        AI_OUTPUT=$(printf '%s' "$AI_PROMPT" | timeout 90 claude -p --allowedTools "Read,Grep,Glob" 2>&1) && AI_EXIT=0 || AI_EXIT=$?
+
+        AI_LINE=$(printf '%s\n' "$AI_OUTPUT" | grep "^VEREDITO:" | tail -1)
+        if [ "$AI_EXIT" -ne 0 ] || [ -z "$AI_LINE" ]; then
+            echo "${YELLOW}   ⚠️  Revisão por IA não concluiu (infraestrutura): não bloqueia${NC}"
+            printf '%s\n' "$AI_OUTPUT" | head -3 | sed 's/^/   /'
+            add_warning "Revisão por IA não concluiu"
+        else
+            printf '%s\n' "$AI_OUTPUT" | grep -v "^VEREDITO:"
+            echo ""
+            echo "${BOLD}   $AI_LINE${NC}"
+            if printf '%s' "$AI_LINE" | grep -q "🔴"; then
+                add_error "Revisão por IA: $AI_LINE"
+            elif printf '%s' "$AI_LINE" | grep -q "🟡"; then
+                add_warning "Revisão por IA: $AI_LINE"
+            fi
+        fi
+    fi
+fi
+echo ""
+
+# ─────────────────────────────────────────────────────────────
+# Relatório final
+# ─────────────────────────────────────────────────────────────
+echo "${CYAN}══════════════════════════════════════════════════════════${NC}"
+if [ "$VERDICT" = "BLOQUEADO" ]; then
+    echo "${RED}${BOLD}  🔴 BLOQUEADO: push cancelado${NC}"
+    printf "${RED}  Erros:${ERRORS}${NC}\n"
+    [ -n "$WARNINGS" ] && printf "${YELLOW}  Avisos:${WARNINGS}${NC}\n"
+    echo "${RED}  Em emergência (só o utilizador decide): git push --no-verify${NC}"
+    echo "${CYAN}══════════════════════════════════════════════════════════${NC}"
+    exit 1
+elif [ "$VERDICT" = "APROVADO COM AVISOS" ]; then
+    echo "${YELLOW}${BOLD}  🟡 APROVADO COM AVISOS: push permitido${NC}"
+    printf "${YELLOW}  Avisos:${WARNINGS}${NC}\n"
+else
+    echo "${GREEN}${BOLD}  🟢 APROVADO: push permitido${NC}"
+fi
+echo "${CYAN}══════════════════════════════════════════════════════════${NC}"
+exit 0
