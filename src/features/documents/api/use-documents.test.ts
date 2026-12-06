@@ -50,7 +50,14 @@ const rlsError = { code: '42501', message: 'new row violates row-level security 
 describe('isMissingTableError', () => {
   it('só reconhece a tabela em falta', () => {
     expect(isMissingTableError({ code: '42P01' })).toBe(true)
-    expect(isMissingTableError({ message: 'Could not find the table in the schema cache' })).toBe(true)
+    expect(
+      isMissingTableError({ code: 'PGRST205', message: "Could not find the table 'public.documents' in the schema cache" })
+    ).toBe(true)
+    expect(isMissingTableError({ message: "Could not find the table 'public.documents' in the schema cache" })).toBe(true)
+    // Coluna em falta usa a mesma frase "schema cache", mas não é tabela em falta
+    expect(
+      isMissingTableError({ code: 'PGRST204', message: "Could not find the 'notes' column of 'documents' in the schema cache" })
+    ).toBe(false)
     expect(isMissingTableError(rlsError)).toBe(false)
     expect(isMissingTableError(null)).toBe(false)
   })

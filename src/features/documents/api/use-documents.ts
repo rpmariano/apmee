@@ -36,11 +36,7 @@ export function useDocuments() {
 
         if (error) {
           // If table doesn't exist in Supabase yet, use local fallback
-          if (
-            error.code === '42P01' ||
-            error.message?.includes('relation "documents" does not exist') ||
-            error.message?.includes('schema cache')
-          ) {
+          if (isMissingTableError(error)) {
             console.warn('Tabela documents ainda não existe no Supabase. A usar armazenamento local.')
             return localDocs
           }
@@ -136,10 +132,14 @@ export async function uploadDocumentFile(file: File): Promise<{
  */
 export function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false
+  // PGRST205 = table not in PostgREST's schema cache. PGRST204 (missing *column*,
+  // same "schema cache" wording) must NOT count, or the data would be hidden locally.
+  if (error.code === '42P01' || error.code === 'PGRST205') return true
+  if (error.code) return false
+  const msg = error.message ?? ''
   return (
-    error.code === '42P01' ||
-    !!error.message?.includes('relation "documents" does not exist') ||
-    !!error.message?.includes('schema cache')
+    msg.includes('relation "documents" does not exist') ||
+    (msg.includes('schema cache') && msg.includes('table'))
   )
 }
 

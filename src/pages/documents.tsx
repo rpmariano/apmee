@@ -244,10 +244,12 @@ export default function DocumentsPage() {
     const docsInFolder = documents.filter(
       (d) => d.category.toLowerCase().trim() === oldName.toLowerCase().trim()
     )
+    let failed = 0
     for (const doc of docsInFolder) {
       try {
         await updateMutation.mutateAsync({ id: doc.id, category: newName })
       } catch (err) {
+        failed++
         console.error('Falha ao atualizar pasta do documento:', err)
       }
     }
@@ -257,7 +259,11 @@ export default function DocumentsPage() {
     }
 
     setFolderToEdit(null)
-    toast.success(`Pasta renomeada para "${newName}"!`)
+    if (failed > 0) {
+      toast.error(`Pasta renomeada, mas ${failed} de ${docsInFolder.length} documento(s) não foram movidos.`)
+    } else {
+      toast.success(`Pasta renomeada para "${newName}"!`)
+    }
   }
 
   const handleConfirmDeleteFolder = async () => {
@@ -272,10 +278,12 @@ export default function DocumentsPage() {
     const docsInFolder = documents.filter(
       (d) => d.category.toLowerCase().trim() === target.toLowerCase().trim()
     )
+    let failed = 0
     for (const doc of docsInFolder) {
       try {
         await updateMutation.mutateAsync({ id: doc.id, category: ROOT_CATEGORY })
       } catch (err) {
+        failed++
         console.error('Falha ao mover documento para a raiz:', err)
       }
     }
@@ -285,7 +293,11 @@ export default function DocumentsPage() {
     }
 
     setFolderToDelete(null)
-    toast.success(`Pasta "${target}" eliminada. Os ficheiros foram movidos para a raiz.`)
+    if (failed > 0) {
+      toast.error(`Pasta eliminada, mas ${failed} de ${docsInFolder.length} documento(s) não foram movidos para a raiz.`)
+    } else {
+      toast.success(`Pasta "${target}" eliminada. Os ficheiros foram movidos para a raiz.`)
+    }
   }
 
   const handleEditDocumentSubmit = async (data: {
