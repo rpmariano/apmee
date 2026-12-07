@@ -160,7 +160,7 @@ export type CreateDocumentPayload = {
  */
 export async function removeStoredFile(fileUrl?: string | null): Promise<void> {
   if (!fileUrl) return
-  const match = fileUrl.match(/\/(documents|receipts)\/([^?#]+)/)
+  const match = fileUrl.match(/\/storage\/v1\/object\/(?:public|sign)\/(documents|receipts)\/([^?#]+)/)
   if (!match) return
   try {
     const { error } = await (supabase as any).storage.from(match[1]).remove([decodeURIComponent(match[2])])
@@ -189,7 +189,10 @@ export async function createDocument(payload: CreateDocumentPayload): Promise<Ap
   if (error) {
     if (!isMissingTableError(error)) {
       // The file was already uploaded; without a row pointing to it, it would be orphaned.
-      await removeStoredFile(payload.file_url)
+      // Only clean up when the database clearly rejected the row (error has a Postgres/PostgREST
+      // code). A code-less error is a network/timeout failure: the row may have been committed,
+      // and deleting the file would leave it pointing to nothing.
+      if (error.code) await removeStoredFile(payload.file_url)
       throw error
     }
     const now = new Date().toISOString()
@@ -256,47 +259,57 @@ export function useUpdateDocument() {
   })
 }
 
+/**
+ * Deletes a document row (hard delete, falling back to soft delete when RLS forbids DELETE)
+ * and only then removes its file from Storage, so a failed delete never leaves a dead link.
+ */
+export async function deleteDocument(id: string): Promise<string> {
+  // Local-only documents (created while the table was missing)
+  const local = getLocalFallback()
+  const localDoc = local.find((d) => d.id === id)
+  saveLocalFallback(local.filter((d) => d.id !== id))
+
+  // Read the file URL from the database: the React Query cache has already been emptied
+  // by the optimistic update in onMutate, so it cannot be used here.
+  let fileUrl: string | null | undefined = localDoc?.file_url
+  if (!fileUrl) {
+    const { data } = await (supabase as any)
+      .from('documents')
+      .select('file_url')
+      .eq('id', id)
+      .maybeSingle()
+    fileUrl = data?.file_url
+  }
+
+  const { error: hardErr } = await (supabase as any)
+    .from('documents')
+    .delete()
+    .eq('id', id)
+
+  if (hardErr) {
+    console.warn('Hard delete falhou no Supabase, a tentar soft-delete (deleted_at):', hardErr)
+    // Soft-delete WITHOUT .select(): RETURNING would run the SELECT RLS policy on the row,
+    // which fails since deleted_at IS NOT NULL.
+    const { error: softErr } = await (supabase as any)
+      .from('documents')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id)
+
+    if (softErr) {
+      console.error('Ambos os métodos de remoção falharam no Supabase:', { hardErr, softErr })
+      throw new Error(hardErr.message || softErr.message || 'Erro ao eliminar documento no Supabase.')
+    }
+  }
+
+  await removeStoredFile(fileUrl)
+  return id
+}
+
 export function useDeleteDocument() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      // 1. Unconditionally remove from local fallback storage
-      const existing = getLocalFallback()
-      saveLocalFallback(existing.filter((d) => d.id !== id))
-
-      // 2. Try to clean up storage if we have the file url
-      const cachedDocs = queryClient.getQueryData<AppDocument[]>([DOCUMENTS_QUERY_KEY])
-      await removeStoredFile(cachedDocs?.find((d) => d.id === id)?.file_url)
-
-      // 3. Attempt hard delete in Supabase first
-      const { error: hardErr } = await (supabase as any)
-        .from('documents')
-        .delete()
-        .eq('id', id)
-
-      // If hard delete succeeded, we are done!
-      if (!hardErr) {
-        return id
-      }
-
-      console.warn('Hard delete falhou no Supabase, a tentar soft-delete (deleted_at):', hardErr)
-
-      // 4. If hard delete failed (e.g. RLS restricts DELETE to superadmin), attempt soft-delete WITHOUT .select()
-      // Crucial: do NOT append .select() here, as PostgreSQL RETURNING runs the SELECT RLS policy on the row,
-      // which fails since deleted_at IS NOT NULL.
-      const { error: softErr } = await (supabase as any)
-        .from('documents')
-        .update({ deleted_at: new Date().toISOString() })
-        .eq('id', id)
-
-      if (softErr) {
-        console.error('Ambos os métodos de remoção falharam no Supabase:', { hardErr, softErr })
-        throw new Error(hardErr.message || softErr.message || 'Erro ao eliminar documento no Supabase.')
-      }
-
-      return id
-    },
+    mutationFn: deleteDocument,
     onMutate: async (id: string) => {
       // Optimistic update: cancel ongoing refetches and immediately remove doc from cache
       await queryClient.cancelQueries({ queryKey: [DOCUMENTS_QUERY_KEY] })

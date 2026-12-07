@@ -1,17 +1,37 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Resultado devolvido pelo `.single()` da próxima chamada ao Supabase.
-let nextResult: { data: unknown; error: { code?: string; message?: string } | null }
+type Res = { data: unknown; error: { code?: string; message?: string } | null }
+// Resultado do `.single()` (insert/update com select) da próxima chamada ao Supabase.
+let nextResult: Res
+// Resultados das chamadas sem `.single()`, por operação (select→maybeSingle, delete, update).
+const opResults: Record<string, Res> = {}
+// Ordem das operações feitas (tabela e Storage), para verificar a sequência.
+const calls: string[] = []
 // Ficheiros apagados do Storage: [bucket, path]
 const removed: [string, string][] = []
 
 vi.mock('@/lib/supabase', () => {
-  const chain = {
-    insert: () => chain,
-    update: () => chain,
-    eq: () => chain,
-    select: () => chain,
-    single: async () => nextResult,
+  const makeChain = () => {
+    let op = ''
+    const setOp = (o: string) => () => {
+      if (!op) {
+        op = o
+        calls.push(o)
+      }
+      return chain
+    }
+    const chain: any = {
+      select: setOp('select'),
+      insert: setOp('insert'),
+      update: setOp('update'),
+      delete: setOp('delete'),
+      eq: () => chain,
+      single: async () => nextResult,
+      maybeSingle: async () => opResults[op] ?? { data: null, error: null },
+      then: (res: (v: Res) => unknown, rej: (e: unknown) => unknown) =>
+        Promise.resolve(opResults[op] ?? { data: null, error: null }).then(res, rej),
+    }
+    return chain
   }
   return {
     supabase: {
@@ -20,11 +40,12 @@ vi.mock('@/lib/supabase', () => {
           data: { session: { user: { id: 'u1', email: 'rui@apmee.pt', user_metadata: {} } } },
         }),
       },
-      from: () => chain,
+      from: () => makeChain(),
       storage: {
         from: (bucket: string) => ({
           remove: async (paths: string[]) => {
             paths.forEach((p) => removed.push([bucket, p]))
+            calls.push('storage.remove')
             return { error: null }
           },
         }),
@@ -33,7 +54,7 @@ vi.mock('@/lib/supabase', () => {
   }
 })
 
-import { createDocument, isMissingTableError, removeStoredFile, updateDocument } from './use-documents'
+import { createDocument, deleteDocument, isMissingTableError, removeStoredFile, updateDocument } from './use-documents'
 
 const LOCAL_KEY = 'apmee_fallback_documents'
 const store = new Map<string, string>()
@@ -41,6 +62,8 @@ const store = new Map<string, string>()
 beforeEach(() => {
   store.clear()
   removed.length = 0
+  calls.length = 0
+  for (const k of Object.keys(opResults)) delete opResults[k]
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => void store.set(k, v),
@@ -79,6 +102,7 @@ describe('removeStoredFile', () => {
     await removeStoredFile('https://x.supabase.co/storage/v1/object/public/receipts/r1.png?t=1')
     await removeStoredFile('data:application/pdf;base64,AAAA')
     await removeStoredFile('https://example.com/ficheiro.pdf')
+    await removeStoredFile('https://outro.site/documents/x.pdf')
     await removeStoredFile(null)
     expect(removed).toEqual([['receipts', 'r1.png']])
   })
@@ -89,6 +113,12 @@ describe('createDocument', () => {
     nextResult = { data: null, error: rlsError }
     await expect(createDocument(payload)).rejects.toMatchObject({ code: '42501' })
     expect(removed).toEqual([['documents', '123-ab-ata final.pdf']])
+  })
+
+  it('não apaga o ficheiro num erro sem código (rede/timeout: o registo pode ter ficado)', async () => {
+    nextResult = { data: null, error: { message: 'TypeError: Failed to fetch' } }
+    await expect(createDocument(payload)).rejects.toMatchObject({ message: 'TypeError: Failed to fetch' })
+    expect(removed).toEqual([])
   })
 
   it('não apaga o ficheiro quando corre bem nem no fallback local', async () => {
@@ -130,5 +160,33 @@ describe('updateDocument', () => {
     const doc = await updateDocument({ id: 'local1', title: 'Novo' })
     expect(doc.title).toBe('Novo')
     expect(JSON.parse(store.get(LOCAL_KEY)!)[0].title).toBe('Novo')
+  })
+})
+
+describe('deleteDocument', () => {
+  const url = 'https://x.supabase.co/storage/v1/object/public/documents/doc-1.pdf'
+
+  it('apaga o ficheiro do Storage depois de apagar o registo', async () => {
+    opResults.select = { data: { file_url: url }, error: null }
+    opResults.delete = { data: null, error: null }
+    await expect(deleteDocument('d1')).resolves.toBe('d1')
+    expect(removed).toEqual([['documents', 'doc-1.pdf']])
+    expect(calls).toEqual(['select', 'delete', 'storage.remove'])
+  })
+
+  it('usa soft-delete quando o hard delete é recusado e apaga o ficheiro na mesma', async () => {
+    opResults.select = { data: { file_url: url }, error: null }
+    opResults.delete = { data: null, error: { code: '42501', message: 'permission denied' } }
+    opResults.update = { data: null, error: null }
+    await deleteDocument('d1')
+    expect(calls).toEqual(['select', 'delete', 'update', 'storage.remove'])
+  })
+
+  it('mantém o ficheiro quando o registo não foi apagado', async () => {
+    opResults.select = { data: { file_url: url }, error: null }
+    opResults.delete = { data: null, error: { code: '42501', message: 'permission denied' } }
+    opResults.update = { data: null, error: { code: '42501', message: 'permission denied' } }
+    await expect(deleteDocument('d1')).rejects.toThrow('permission denied')
+    expect(removed).toEqual([])
   })
 })
