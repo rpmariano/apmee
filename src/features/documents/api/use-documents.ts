@@ -299,8 +299,12 @@ export async function deleteDocument(id: string): Promise<string> {
       .eq('id', id)
 
     if (softErr || softCount === 0) {
-      // A local-only document has no row in Supabase: removing it locally is enough.
-      if (localDoc && !softErr) return id
+      // A local-only document has no row in Supabase: it is gone once removed locally,
+      // so its uploaded file (if any) would otherwise be orphaned.
+      if (localDoc && !softErr) {
+        await removeStoredFile(fileUrl)
+        return id
+      }
       console.error('Ambos os métodos de remoção falharam no Supabase:', { hardErr, softErr })
       throw new Error(
         hardErr?.message || softErr?.message || 'Sem permissão para eliminar este documento.'

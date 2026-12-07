@@ -183,6 +183,15 @@ describe('deleteDocument', () => {
     expect(removed).toEqual([])
   })
 
+  it('apaga o ficheiro de um documento que só existe no browser', async () => {
+    store.set(LOCAL_KEY, JSON.stringify([{ id: 'local1', file_url: url }]))
+    opResults.delete = { data: null, error: null, count: 0 }
+    opResults.update = { data: null, error: null, count: 0 }
+    await expect(deleteDocument('local1')).resolves.toBe('local1')
+    expect(JSON.parse(store.get(LOCAL_KEY)!)).toEqual([])
+    expect(removed).toEqual([['documents', 'doc-1.pdf']])
+  })
+
   it('trata um DELETE filtrado pela RLS (0 linhas, sem erro) como falha', async () => {
     opResults.select = { data: { file_url: url }, error: null }
     opResults.delete = { data: null, error: null, count: 0 }
