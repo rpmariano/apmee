@@ -260,8 +260,9 @@ export function useUpdateDocument() {
 }
 
 /**
- * Deletes a document row (hard delete, falling back to soft delete when RLS forbids DELETE)
- * and only then removes its file from Storage, so a failed delete never leaves a dead link.
+ * Deletes a document row (hard delete, falling back to soft delete when RLS forbids DELETE).
+ * The file is removed from Storage only after a confirmed hard delete: a soft-deleted row
+ * still points to it, and a failed delete must never leave a dead link.
  */
 export async function deleteDocument(id: string): Promise<string> {
   // Local-only documents (created while the table was missing)
@@ -281,24 +282,31 @@ export async function deleteDocument(id: string): Promise<string> {
     fileUrl = data?.file_url
   }
 
-  const { error: hardErr } = await (supabase as any)
+  // count: RLS can filter the row out of a DELETE without any error (0 rows affected).
+  const { error: hardErr, count: hardCount } = await (supabase as any)
     .from('documents')
-    .delete()
+    .delete({ count: 'exact' })
     .eq('id', id)
 
-  if (hardErr) {
+  const hardDeleted = !hardErr && hardCount !== 0
+  if (!hardDeleted) {
     console.warn('Hard delete falhou no Supabase, a tentar soft-delete (deleted_at):', hardErr)
     // Soft-delete WITHOUT .select(): RETURNING would run the SELECT RLS policy on the row,
     // which fails since deleted_at IS NOT NULL.
-    const { error: softErr } = await (supabase as any)
+    const { error: softErr, count: softCount } = await (supabase as any)
       .from('documents')
-      .update({ deleted_at: new Date().toISOString() })
+      .update({ deleted_at: new Date().toISOString() }, { count: 'exact' })
       .eq('id', id)
 
-    if (softErr) {
+    if (softErr || softCount === 0) {
+      // A local-only document has no row in Supabase: removing it locally is enough.
+      if (localDoc && !softErr) return id
       console.error('Ambos os métodos de remoção falharam no Supabase:', { hardErr, softErr })
-      throw new Error(hardErr.message || softErr.message || 'Erro ao eliminar documento no Supabase.')
+      throw new Error(
+        hardErr?.message || softErr?.message || 'Sem permissão para eliminar este documento.'
+      )
     }
+    return id
   }
 
   await removeStoredFile(fileUrl)

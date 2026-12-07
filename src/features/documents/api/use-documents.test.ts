@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-type Res = { data: unknown; error: { code?: string; message?: string } | null }
+type Res = { data: unknown; error: { code?: string; message?: string } | null; count?: number | null }
 // Resultado do `.single()` (insert/update com select) da próxima chamada ao Supabase.
 let nextResult: Res
 // Resultados das chamadas sem `.single()`, por operação (select→maybeSingle, delete, update).
@@ -168,18 +168,27 @@ describe('deleteDocument', () => {
 
   it('apaga o ficheiro do Storage depois de apagar o registo', async () => {
     opResults.select = { data: { file_url: url }, error: null }
-    opResults.delete = { data: null, error: null }
+    opResults.delete = { data: null, error: null, count: 1 }
     await expect(deleteDocument('d1')).resolves.toBe('d1')
     expect(removed).toEqual([['documents', 'doc-1.pdf']])
     expect(calls).toEqual(['select', 'delete', 'storage.remove'])
   })
 
-  it('usa soft-delete quando o hard delete é recusado e apaga o ficheiro na mesma', async () => {
+  it('usa soft-delete quando o hard delete é recusado e mantém o ficheiro', async () => {
     opResults.select = { data: { file_url: url }, error: null }
     opResults.delete = { data: null, error: { code: '42501', message: 'permission denied' } }
-    opResults.update = { data: null, error: null }
+    opResults.update = { data: null, error: null, count: 1 }
     await deleteDocument('d1')
-    expect(calls).toEqual(['select', 'delete', 'update', 'storage.remove'])
+    expect(calls).toEqual(['select', 'delete', 'update'])
+    expect(removed).toEqual([])
+  })
+
+  it('trata um DELETE filtrado pela RLS (0 linhas, sem erro) como falha', async () => {
+    opResults.select = { data: { file_url: url }, error: null }
+    opResults.delete = { data: null, error: null, count: 0 }
+    opResults.update = { data: null, error: null, count: 0 }
+    await expect(deleteDocument('d1')).rejects.toThrow('Sem permissão')
+    expect(removed).toEqual([])
   })
 
   it('mantém o ficheiro quando o registo não foi apagado', async () => {
